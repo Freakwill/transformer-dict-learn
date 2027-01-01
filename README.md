@@ -211,60 +211,45 @@ belong to neither class.
 
 ![training](results/backbone_training.png)
 
-## Cartoon-avatar experiment (100 small images)
+## Cartoon-avatar experiment (100 small images, native size)
 
 ```bash
-python experiments/cartoon.py run --epochs=200                              # 64 x 64 RGB tiles
-python experiments/cartoon.py run --epochs=300 --size=8 --channel=0         # 8 x 8 grayscale tiles
+python experiments/cartoon.py run --epochs=200     # fit, then draw the two pictures
+python experiments/cartoon.py fit  --epochs=200    # train only: results/cartoon_model.pkl
+python experiments/cartoon.py plot                 # reload and redraw the pictures
 ```
 
-Data: the 100 small images of `data/cartoon.png` (10 x 10 blocks, head-and-
-shoulder cartoon avatars) read with `datasets.cartoon_images` of
-`~/Folders/mybooks/statistical-learning-abc/codes`, and the protocol of
-`image-pca-nmf.py` from the same folder: fit through `ImageEncoder.fit_array`,
-draw the 4 components as a 2 x 2 grid with `utils.make_grid_image` +
-`utils.image_clip`, draw 9 generated samples as a 3 x 3 grid.  The four models
-are PCA, NMF, NLPCA (all three from `image-pca-nmf.py`) and this package's
-Transformer dictionary.  The tiles are resized to square (64 x 64) because `T`
-is a patch Transformer with a square image size.
+The only model here is the Transformer dictionary.  Data and picture format
+follow `image-pca-nmf.py` of `~/Folders/mybooks/statistical-learning-abc/codes`:
+the 100 small images of `data/cartoon.png` come from `datasets.cartoon_images`
+(10 x 10 blocks of **230 x 179 colour cartoon avatars, kept at their native
+size**), the model is fitted through `ImageEncoder.fit_array`, the 4 dictionary
+atoms (rows of `A`) are drawn as a 2 x 2 grid and 9 new samples as a 3 x 3 grid
+with `utils.make_grid_image` / `utils.image_clip`.  New samples follow the
+model: `z ~ prior`, `h = T.decode(z)`, then the dictionary `h -> h B A`.
 
-RMSE of the rank-4 reconstruction of the 100 tiles (pixel units, 0..255):
+`T` is a patch Transformer on the native tiles (`image_size=(230, 179)`,
+`patch_size=16`, colour): sides not divisible by the patch size are zero-padded
+internally and cropped back after decoding, so the model works at native size.
+With 100 images in `p = 123510` dimensions the dictionary is solved in the
+sample space (`fit_dictionary_dual`).
 
-| model | 64 x 64 RGB (p = 12288) | 8 x 8 gray (p = 64) |
-|---|---|---|
-| PCA(4) | 67.28 | 30.77 |
-| NMF(4) | 69.93 | 33.02 |
-| NLPCA(4) | 98.59 | 96.31 |
-| T(x) B A, r = 4 | **67.28** | **30.78** |
-| `T(x)` alone (no dictionary) | 55.49 | 5.36 |
+`r = 4`, 200 epochs, 643 104 backbone parameters, 29 s (`results/cartoon_metrics.json`):
 
-Reading: here the rank-4 dictionary of TDL **is** PCA (to ~1e-9 in RMSE and in
-variance ratio 0.27499 vs 0.27499 on the RGB tiles).  In the closed form the
-dictionary is the rank-`r` truncation of the least-squares fit of `X` on `T(X)`,
-so it coincides with PCA whenever that fit is (nearly) exact: for `n < p` this
-is automatic (`H = T(X)` has full row rank, `X_fit = X`), and otherwise it holds
-when `T` reconstructs the `n` training images almost perfectly — which is what
-happens on the 8 x 8 tiles (`T` RMSE 5.4/255 versus 30.8 for PCA(4)).  `T` alone
-compresses these 100 images much better than PCA(4) (55.5 versus 67.3 on the RGB
-tiles), but its 4-dimensional linear read-out does not.  What the Transformer
-adds on this data is again the generation route (see the `tdl-images-gen-*.png`
-grids) — and the dictionary-only sampling with the normalizing flow of
-`image-pca-nmf.py` gives avatar-like samples too.
-
-Figures in `figures/cartoon/` (RGB tiles) and `figures/cartoon-8x8/` (gray tiles):
-
-| 64 x 64 RGB | 8 x 8 gray |
+| quantity | value |
 |---|---|
-| `pca-eigen-images.png`, `nmf-topic-images.png`, `nlpca-eigen-images.png`, `tdl-atoms.png` | same four files |
-| `pca-images-gen.png` (gamma sampling + clip, as in `_eigen`) | same |
-| `nmf-images-gen.png`, `nlpca-images-gen.png`, `tdl-images-gen-code.png` (normalizing-flow sampling of the codes, as in `_topic` / `_nleigen`) | same |
-| `tdl-images-gen-transformer.png` (`z ~ prior -> T.decode(z) -> B A`) | same |
+| rank-4 reconstruction RMSE, `T(x) B A` | 73.32 / 255 |
+| `T(x)` alone (no dictionary) | 60.85 / 255 |
+| variance carried by the 4 atoms | 7.92 / 6.48 / 5.41 / 5.03 %, total 24.84 % |
 
-![cartoon PCA eigen-images](figures/cartoon/pca-eigen-images.png)
-![cartoon NMF topics](figures/cartoon/nmf-topic-images.png)
-![cartoon TDL atoms](figures/cartoon/tdl-atoms.png)
-![cartoon PCA generation](figures/cartoon/pca-images-gen.png)
-![cartoon TDL generation through T](figures/cartoon/tdl-images-gen-transformer.png)
+Reading: with `n = 100 < p = 123510` the least-squares step of the closed form
+is exact (`H = T(X)` has full row rank), so the rank-4 dictionary of the model
+**is** PCA of the 100 tiles — here and on any dataset this small.  `T` alone
+reconstructs the tiles a bit better than the 4 atoms (60.85 versus 73.32); its
+contribution on this data is the generation route of the sample picture.
+
+![cartoon dictionary atoms](figures/cartoon/tdl-atoms.png)
+![cartoon generation](figures/cartoon/tdl-images-gen.png)
 
 ## Repository layout
 
@@ -276,7 +261,7 @@ tdl/
     image_encoding.py  vendored copy of the original image_encoding.py
 experiments/
     fashion_mnist.py   Fashion-MNIST (fit / plot / main)
-    cartoon.py         the 100 cartoon tiles of image-pca-nmf.py (PCA, NMF, NLPCA, TDL)
+    cartoon.py         the 100 cartoon avatars at native size: dictionary atoms + generation
 tests/
     test_model.py          solver optimality, PCA limit, canonical form, sklearn API
     test_image_encoder.py  inheritance, atom images, generation, folder helpers
@@ -303,7 +288,9 @@ runs on `(B, A)` and against random rank-r maps; the PCA-limit test checks that
   the NMF analogue.  Neither is implemented, and as noted above the
   unconstrained closed form collapses to PCA whenever the least-squares fit of
   `X` on `T(X)` is exact.
-* `TransformerAutoencoder(..., in_channels=3)` handles colour images;
+* `TransformerAutoencoder(..., in_channels=3)` handles colour images and
+  `image_size=(h, w)` rectangular images at their native size (zero padding to
+  whole patches, cropped back after decoding);
   `TransformerDictionaryImageEncoder(..., mode="RGB", n_channels=3)` and its
   `generate(strategy=callable)` (sampling the code space, as in
   `ImageEncoder.generate`) cover the image front end.

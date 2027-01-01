@@ -162,3 +162,22 @@ def test_rgb_backbone():
     assert encoder.coordinates_.shape == (len(rgb), 2)
     assert len(encoder.eigen_images) == 2 and encoder.eigen_images[0].mode == "RGB"
     assert encoder.generate(2, toimage=True).shape == (2, 8, 8, 3)
+
+
+def test_rectangular_backbone():
+    """Rectangular, non-divisible image sizes are padded internally and cropped back."""
+    rng = np.random.default_rng(0)
+    X = rng.uniform(0, 1, (8, 3 * 10 * 7)).astype(np.float32)
+    backbone = TransformerAutoencoder(image_size=(10, 7), patch_size=4, in_channels=3, d_model=16,
+                                      n_heads=2, n_encoder_layers=1, n_decoder_layers=1,
+                                      d_ff=32, latent_dim=8)
+    assert backbone.image_size == (10, 7)
+    assert (backbone.padded_height, backbone.padded_width) == (12, 8)
+    assert backbone.n_patches == 6
+    backbone.fit(X, epochs=1, batch_size=4, device="cpu", verbose=False)
+    assert backbone.reconstruct(X).shape == X.shape
+
+    model = TransformerDictionaryLearning(n_components=2, backbone=backbone).fit(X)
+    assert model.reconstruct(X).shape == X.shape
+    encoder = TransformerDictionaryImageEncoder(model, size=(10, 7), mode="RGB", n_channels=3)
+    assert encoder.eigen_arrays.shape == (2, 10, 7, 3)

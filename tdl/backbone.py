@@ -44,16 +44,19 @@ def _batched(fn, arrays, batch_size=1024):
 class TransformerAutoencoder(nn.Module):
     """Patch Transformer autoencoder, ``T(x) = decode(encode(x))``.
 
-    An image (``in_channels * image_size ** 2`` flattened pixels) is split into
+    An image (``in_channels * h * w`` flattened pixels) is split into
     ``patch_size x patch_size`` patches, each patch is linearly embedded, and a
     Transformer encoder with self-attention processes the token sequence.
     Mean pooling over tokens gives a global latent code ``z``; a small
     Transformer decoder expands ``z`` back to tokens and a linear patch head
     paints the pixels (sigmoid output, so ``T(x)`` lives in ``[0, 1]``).
+    Images whose sides are not multiples of ``patch_size`` are padded with zeros
+    on the right/bottom internally and cropped back after decoding, so the
+    network works on arbitrary rectangular images at their native size.
 
     Arguments:
-        image_size: side length of the (square) grayscale images.
-        patch_size: side length of one patch; must divide ``image_size``.
+        image_size: side length of the (square) images, or a ``(h, w)`` tuple.
+        patch_size: side length of one patch.
         d_model: token embedding width.
         n_heads: number of attention heads.
         n_encoder_layers: number of attention blocks in the encoder.
@@ -64,17 +67,23 @@ class TransformerAutoencoder(nn.Module):
         in_channels: number of image channels (1 for grayscale, 3 for RGB).
     """
 
-    def __init__(self, image_size: int = 28, patch_size: int = 4, d_model: int = 64,
-                 n_heads: int = 4, n_encoder_layers: int = 3, n_decoder_layers: int = 1,
-                 d_ff: int = 256, latent_dim: int = 64, dropout: float = 0.0,
-                 in_channels: int = 1) -> None:
+    def __init__(self, image_size: int | tuple[int, int] = 28, patch_size: int = 4,
+                 d_model: int = 64, n_heads: int = 4, n_encoder_layers: int = 3,
+                 n_decoder_layers: int = 1, d_ff: int = 256, latent_dim: int = 64,
+                 dropout: float = 0.0, in_channels: int = 1) -> None:
         super().__init__()
-        if image_size % patch_size != 0:
-            raise ValueError("patch_size must divide image_size")
-        self.image_size = int(image_size)
+        height, width = (image_size, image_size) if isinstance(image_size, int) else image_size
+        self.image_height = int(height)
+        self.image_width = int(width)
+        self.image_size = (self.image_height, self.image_width)
         self.patch_size = int(patch_size)
         self.in_channels = int(in_channels)
-        self.n_patches = (image_size // patch_size) ** 2
+        # zero padding on the right/bottom to fit a whole number of patches
+        self.pad_h = (-self.image_height) % self.patch_size
+        self.pad_w = (-self.image_width) % self.patch_size
+        self.padded_height = self.image_height + self.pad_h
+        self.padded_width = self.image_width + self.pad_w
+        self.n_patches = (self.padded_height // self.patch_size) * (self.padded_width // self.patch_size)
         self.patch_dim = patch_size * patch_size * self.in_channels
         self.d_model = int(d_model)
         self.latent_dim = int(latent_dim)
@@ -109,7 +118,9 @@ class TransformerAutoencoder(nn.Module):
 
     def _to_patches(self, x: torch.Tensor) -> torch.Tensor:
         if x.dim() == 2:
-            x = x.reshape(-1, self.in_channels, self.image_size, self.image_size)
+            x = x.reshape(-1, self.in_channels, self.image_height, self.image_width)
+        if self.pad_h or self.pad_w:
+            x = F.pad(x, (0, self.pad_w, 0, self.pad_h))
         patches = F.unfold(x, kernel_size=self.patch_size, stride=self.patch_size)
         return patches.transpose(1, 2)
 
@@ -124,8 +135,9 @@ class TransformerAutoencoder(nn.Module):
         tokens = self.from_latent(z).view(-1, self.n_patches, self.d_model) + self.pos_embed
         tokens = self.decoder(tokens)
         patches = self.patch_head(tokens).transpose(1, 2)
-        image = F.fold(patches, output_size=(self.image_size, self.image_size),
+        image = F.fold(patches, output_size=(self.padded_height, self.padded_width),
                        kernel_size=self.patch_size, stride=self.patch_size)
+        image = image[..., : self.image_height, : self.image_width]
         return torch.sigmoid(image).flatten(1)
 
     def forward(self, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
@@ -178,7 +190,7 @@ class TransformerAutoencoder(nn.Module):
         """Train ``T`` by reconstruction error (AdamW + cosine learning rate).
 
         Arguments:
-            X: (n, image_size ** 2) array of images in [0, 1].
+            X: (n, in_channels * h * w) array of images in [0, 1].
             epochs: number of passes over ``X``.
             batch_size: mini-batch size.
             lr: peak learning rate.

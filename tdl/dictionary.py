@@ -130,7 +130,8 @@ def fit_dictionary_dual(H: np.ndarray, X: np.ndarray, n_components: int,
         raise ValueError(f"n_components must be in [1, {p}], got {r}")
     Gram = H @ H.T                              # (n, n)
     Z = _solve_spd(Gram, H, ridge)              # (HH^T)^{-1} H, so H^+ = Z^T
-    X_fit = H @ (Z.T @ X)                       # (n, p), the least-squares fitted values
+    # X_fit = (H H^+) X: apply the n x n projector first, never form a p x p matrix
+    X_fit = (H @ Z.T) @ X                       # (n, p), the least-squares fitted values
     U, s, Vt = np.linalg.svd(X_fit, full_matrices=False)
     A = Vt[:r].copy()                           # orthonormal atoms (rows)
     B = Z.T @ (X @ Vt[:r].T)                    # H^+ (X V_r), shape (p, r)

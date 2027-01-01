@@ -8,4 +8,5 @@ dist/
 # data and heavy checkpoints (regenerate with experiments/fashion_mnist.py)
 data/
 results/model.pkl
+results/cartoon_model.pkl
 results/labels.npz
