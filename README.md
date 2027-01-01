@@ -52,10 +52,19 @@ solution** — no gradient descent for the dictionary:
 3. `A = V_r^T` (orthonormal atoms, ordered by captured variance),
    `B = G V_r`.
 
-Only `p x p` moments are used (`p = 784` for Fashion-MNIST, `r = 4`), the cost
-is a handful of `p x p` matrix products, and the variance carried by the atoms
-is `sum_i lambda_i / ||X||_F^2` in closed form.  The backbone `T` itself is
-trained by ordinary reconstruction MSE (AdamW, cosine schedule).
+Only `p x p` moments are used when `n >= p` (`p = 784` for Fashion-MNIST,
+`r = 4`); for `n < p` the same solution is computed in the sample space
+(`fit_dictionary_dual`), so no `p x p` matrix is formed.  The variance carried
+by the atoms is `sum_i lambda_i / ||X||_F^2` in closed form.  The backbone `T`
+itself is trained by ordinary reconstruction MSE (AdamW, cosine schedule).
+
+One caveat of the unconstrained closed form: the dictionary is the rank-`r`
+truncation of the least-squares fit of `X` on `T(X)`, so it **coincides with
+PCA** whenever that fit is (nearly) exact — automatically for `n < p`, and
+otherwise when `T` reconstructs the training images almost perfectly.  Both
+regimes are easy to reach (see the two experiments below); `T` then only changes
+the generation route.  Making `T` matter inside the dictionary needs extra
+constraints on the codes (e.g. an `L1` term) or on the atoms.
 
 ## Install
 
@@ -202,6 +211,61 @@ belong to neither class.
 
 ![training](results/backbone_training.png)
 
+## Cartoon-avatar experiment (100 small images)
+
+```bash
+python experiments/cartoon.py run --epochs=200                              # 64 x 64 RGB tiles
+python experiments/cartoon.py run --epochs=300 --size=8 --channel=0         # 8 x 8 grayscale tiles
+```
+
+Data: the 100 small images of `data/cartoon.png` (10 x 10 blocks, head-and-
+shoulder cartoon avatars) read with `datasets.cartoon_images` of
+`~/Folders/mybooks/statistical-learning-abc/codes`, and the protocol of
+`image-pca-nmf.py` from the same folder: fit through `ImageEncoder.fit_array`,
+draw the 4 components as a 2 x 2 grid with `utils.make_grid_image` +
+`utils.image_clip`, draw 9 generated samples as a 3 x 3 grid.  The four models
+are PCA, NMF, NLPCA (all three from `image-pca-nmf.py`) and this package's
+Transformer dictionary.  The tiles are resized to square (64 x 64) because `T`
+is a patch Transformer with a square image size.
+
+RMSE of the rank-4 reconstruction of the 100 tiles (pixel units, 0..255):
+
+| model | 64 x 64 RGB (p = 12288) | 8 x 8 gray (p = 64) |
+|---|---|---|
+| PCA(4) | 67.28 | 30.77 |
+| NMF(4) | 69.93 | 33.02 |
+| NLPCA(4) | 98.59 | 96.31 |
+| T(x) B A, r = 4 | **67.28** | **30.78** |
+| `T(x)` alone (no dictionary) | 55.49 | 5.36 |
+
+Reading: here the rank-4 dictionary of TDL **is** PCA (to ~1e-9 in RMSE and in
+variance ratio 0.27499 vs 0.27499 on the RGB tiles).  In the closed form the
+dictionary is the rank-`r` truncation of the least-squares fit of `X` on `T(X)`,
+so it coincides with PCA whenever that fit is (nearly) exact: for `n < p` this
+is automatic (`H = T(X)` has full row rank, `X_fit = X`), and otherwise it holds
+when `T` reconstructs the `n` training images almost perfectly — which is what
+happens on the 8 x 8 tiles (`T` RMSE 5.4/255 versus 30.8 for PCA(4)).  `T` alone
+compresses these 100 images much better than PCA(4) (55.5 versus 67.3 on the RGB
+tiles), but its 4-dimensional linear read-out does not.  What the Transformer
+adds on this data is again the generation route (see the `tdl-images-gen-*.png`
+grids) — and the dictionary-only sampling with the normalizing flow of
+`image-pca-nmf.py` gives avatar-like samples too.
+
+Figures in `figures/cartoon/` (RGB tiles) and `figures/cartoon-8x8/` (gray tiles):
+
+| 64 x 64 RGB | 8 x 8 gray |
+|---|---|
+| `pca-eigen-images.png`, `nmf-topic-images.png`, `nlpca-eigen-images.png`, `tdl-atoms.png` | same four files |
+| `pca-images-gen.png` (gamma sampling + clip, as in `_eigen`) | same |
+| `nmf-images-gen.png`, `nlpca-images-gen.png`, `tdl-images-gen-code.png` (normalizing-flow sampling of the codes, as in `_topic` / `_nleigen`) | same |
+| `tdl-images-gen-transformer.png` (`z ~ prior -> T.decode(z) -> B A`) | same |
+
+![cartoon PCA eigen-images](figures/cartoon/pca-eigen-images.png)
+![cartoon NMF topics](figures/cartoon/nmf-topic-images.png)
+![cartoon TDL atoms](figures/cartoon/tdl-atoms.png)
+![cartoon PCA generation](figures/cartoon/pca-images-gen.png)
+![cartoon TDL generation through T](figures/cartoon/tdl-images-gen-transformer.png)
+
 ## Repository layout
 
 ```
@@ -211,7 +275,8 @@ tdl/
     image.py           TransformerDictionaryImageEncoder(ImageEncoder)
     image_encoding.py  vendored copy of the original image_encoding.py
 experiments/
-    fashion_mnist.py   the experiment of the report (fit / plot / main)
+    fashion_mnist.py   Fashion-MNIST (fit / plot / main)
+    cartoon.py         the 100 cartoon tiles of image-pca-nmf.py (PCA, NMF, NLPCA, TDL)
 tests/
     test_model.py          solver optimality, PCA limit, canonical form, sklearn API
     test_image_encoder.py  inheritance, atom images, generation, folder helpers
@@ -235,6 +300,12 @@ runs on `(B, A)` and against random rank-r maps; the PCA-limit test checks that
 * The codes here are **dense** (`z = f(T(x))`, no sparsity penalty).  Adding an
   `L1` penalty on `z` would turn this into sparse dictionary coding with an
   attention-based encoder; a non-negativity constraint on the atoms would give
-  the NMF analogue.  Neither is implemented.
+  the NMF analogue.  Neither is implemented, and as noted above the
+  unconstrained closed form collapses to PCA whenever the least-squares fit of
+  `X` on `T(X)` is exact.
+* `TransformerAutoencoder(..., in_channels=3)` handles colour images;
+  `TransformerDictionaryImageEncoder(..., mode="RGB", n_channels=3)` and its
+  `generate(strategy=callable)` (sampling the code space, as in
+  `ImageEncoder.generate`) cover the image front end.
 * `T` can be replaced by any object with `fit` / `reconstruct` / `encode` /
   `decode` / `sample_latent`; only these methods are used.

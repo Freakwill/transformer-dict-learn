@@ -44,7 +44,7 @@ def _batched(fn, arrays, batch_size=1024):
 class TransformerAutoencoder(nn.Module):
     """Patch Transformer autoencoder, ``T(x) = decode(encode(x))``.
 
-    An image (``image_size ** 2`` flattened pixels) is split into
+    An image (``in_channels * image_size ** 2`` flattened pixels) is split into
     ``patch_size x patch_size`` patches, each patch is linearly embedded, and a
     Transformer encoder with self-attention processes the token sequence.
     Mean pooling over tokens gives a global latent code ``z``; a small
@@ -61,18 +61,21 @@ class TransformerAutoencoder(nn.Module):
         d_ff: width of the feed-forward block inside every attention layer.
         latent_dim: dimension of the global latent code ``z``.
         dropout: dropout rate inside the attention blocks.
+        in_channels: number of image channels (1 for grayscale, 3 for RGB).
     """
 
     def __init__(self, image_size: int = 28, patch_size: int = 4, d_model: int = 64,
                  n_heads: int = 4, n_encoder_layers: int = 3, n_decoder_layers: int = 1,
-                 d_ff: int = 256, latent_dim: int = 64, dropout: float = 0.0) -> None:
+                 d_ff: int = 256, latent_dim: int = 64, dropout: float = 0.0,
+                 in_channels: int = 1) -> None:
         super().__init__()
         if image_size % patch_size != 0:
             raise ValueError("patch_size must divide image_size")
         self.image_size = int(image_size)
         self.patch_size = int(patch_size)
+        self.in_channels = int(in_channels)
         self.n_patches = (image_size // patch_size) ** 2
-        self.patch_dim = patch_size * patch_size
+        self.patch_dim = patch_size * patch_size * self.in_channels
         self.d_model = int(d_model)
         self.latent_dim = int(latent_dim)
 
@@ -106,12 +109,12 @@ class TransformerAutoencoder(nn.Module):
 
     def _to_patches(self, x: torch.Tensor) -> torch.Tensor:
         if x.dim() == 2:
-            x = x.reshape(-1, 1, self.image_size, self.image_size)
+            x = x.reshape(-1, self.in_channels, self.image_size, self.image_size)
         patches = F.unfold(x, kernel_size=self.patch_size, stride=self.patch_size)
         return patches.transpose(1, 2)
 
     def encode_t(self, x: torch.Tensor) -> torch.Tensor:
-        """(B, p) or (B, 1, H, W) pixels -> (B, latent_dim) codes."""
+        """(B, p) or (B, C, H, W) pixels -> (B, latent_dim) codes."""
         tokens = self.patch_embed(self._to_patches(x)) + self.pos_embed
         tokens = self.encoder(tokens)
         return self.to_latent(tokens.mean(dim=1))

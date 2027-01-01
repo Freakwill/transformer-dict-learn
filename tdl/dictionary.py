@@ -32,8 +32,14 @@ the dictionary and the codes solve the reduced-rank least-squares problem
 which has a global closed-form solution: (i) the least-squares map
 ``G = (H^T H)^{-1} H^T X`` and (ii) the rank-``r`` truncation of the fitted
 values ``X_fit = H G``.  The right singular vectors of ``X_fit`` are the
-eigenvectors of ``C^T M^{-1} C`` with ``M = H^T H`` and ``C = H^T X``, so only
-``p x p`` moments are needed, never an ``n x p`` eigenproblem.
+eigenvectors of ``C^T M^{-1} C`` with ``M = H^T H`` and ``C = H^T X``, so for
+``n >= p`` only ``p x p`` moments are needed, never an ``n x p`` eigenproblem;
+for ``n < p`` the same solution is computed in the sample space
+(:func:`fit_dictionary_dual`).
+
+Note: when ``n < p`` the least-squares step interpolates ``X`` exactly
+(``X_fit = X`` as long as ``H`` has full row rank), so the dictionary collapses
+to PCA of ``X``.  ``T`` can only change the dictionary when ``n > p``.
 """
 
 from __future__ import annotations
@@ -100,6 +106,37 @@ def fit_dictionary(M: np.ndarray, C: np.ndarray, n_components: int,
     A = V.T.copy()
     B = G @ V
     return B, A, eigenvalues[order].copy()
+
+
+def fit_dictionary_dual(H: np.ndarray, X: np.ndarray, n_components: int,
+                        ridge: float = 1e-8) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Same solver as :func:`fit_dictionary`, for ``n < p`` (data matrices instead of moments).
+
+    Inside the sample space: ``X_fit = H (H^T H)^+ X = H H^T (H H^T)^{-1} X`` and the
+    least-squares map is ``H^+ = H^T (H H^T)^{-1}``, so no ``p x p`` matrix is formed.
+
+    Arguments:
+        H: (n, p) encoder representations ``T(X)``, centred.
+        X: (n, p) data, centred.
+        n_components: number of atoms ``r``.
+        ridge: relative ridge for the ``n x n`` linear system.
+
+    Returns:
+        ``(B, A, eigenvalues)`` as in :func:`fit_dictionary`.
+    """
+    n, p = X.shape
+    r = int(n_components)
+    if not 1 <= r <= p:
+        raise ValueError(f"n_components must be in [1, {p}], got {r}")
+    Gram = H @ H.T                              # (n, n)
+    Z = _solve_spd(Gram, H, ridge)              # (HH^T)^{-1} H, so H^+ = Z^T
+    X_fit = H @ (Z.T @ X)                       # (n, p), the least-squares fitted values
+    U, s, Vt = np.linalg.svd(X_fit, full_matrices=False)
+    A = Vt[:r].copy()                           # orthonormal atoms (rows)
+    B = Z.T @ (X @ Vt[:r].T)                    # H^+ (X V_r), shape (p, r)
+    eigenvalues = np.zeros(r)
+    eigenvalues[: len(s[:r])] = s[:r] ** 2
+    return B, A, eigenvalues
 
 
 class TransformerDictionaryLearning(TransformerMixin, BaseEstimator):
@@ -177,9 +214,12 @@ class TransformerDictionaryLearning(TransformerMixin, BaseEstimator):
         Xc, Hc = X - self.mean_x_, H - self.mean_h_
 
         XtX = float(np.sum(Xc * Xc))
-        M = Hc.T @ Hc
-        C = Hc.T @ Xc
-        B, A, eigenvalues = fit_dictionary(M, C, self.n_components, ridge=self.ridge)
+        if n_samples >= p:
+            M = Hc.T @ Hc
+            C = Hc.T @ Xc
+            B, A, eigenvalues = fit_dictionary(M, C, self.n_components, ridge=self.ridge)
+        else:  # n < p: work in the sample space, no p x p matrix is formed
+            B, A, eigenvalues = fit_dictionary_dual(Hc, Xc, self.n_components, ridge=self.ridge)
 
         self.components_ = A
         self.A_ = A

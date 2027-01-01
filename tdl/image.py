@@ -88,10 +88,16 @@ class TransformerDictionaryImageEncoder(ImageEncoder):
         Arguments:
             n: number of samples.
             toimage: return PIL images instead of arrays.
-            strategy: ``'prior'`` (through the decoder of ``T``) or ``'code'``
-                (draw the atom coefficients, decode with the dictionary).
+            strategy: ``'prior'`` (through the decoder of ``T``), ``'code'``
+                (draw the atom coefficients, decode with the dictionary) or a
+                callable ``strategy(codes, n) -> codes`` that samples the code
+                space, as in ``ImageEncoder.generate``.
             random_state: seed of the sampler.
         """
+        if callable(strategy):
+            codes = np.asarray(strategy(self.coordinates_, n), dtype=np.float64)
+            X = self.model.inverse_transform(codes) * self.scale
+            return self._to_images(X) if toimage else X
         X = self.model.generate(n, strategy=strategy, random_state=random_state) * self.scale
         return self._to_images(X) if toimage else X
 

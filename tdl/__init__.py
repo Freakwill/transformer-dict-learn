@@ -12,7 +12,7 @@ the estimator and :mod:`tdl.image` for the image front end.
 """
 
 from .backbone import IdentityBackbone, TransformerAutoencoder
-from .dictionary import TransformerDictionaryLearning, fit_dictionary
+from .dictionary import TransformerDictionaryLearning, fit_dictionary, fit_dictionary_dual
 from .image import TransformerDictionaryImageEncoder
 from .image_encoding import ImageEncoder
 
@@ -23,5 +23,6 @@ __all__ = [
     "TransformerDictionaryImageEncoder",
     "TransformerDictionaryLearning",
     "fit_dictionary",
+    "fit_dictionary_dual",
 ]
 __version__ = "0.1.0"

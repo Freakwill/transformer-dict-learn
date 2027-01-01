@@ -6,7 +6,8 @@ import numpy as np
 import pytest
 from sklearn.decomposition import PCA
 
-from tdl import IdentityBackbone, TransformerDictionaryLearning, fit_dictionary
+from tdl import (IdentityBackbone, TransformerDictionaryLearning, fit_dictionary,
+                 fit_dictionary_dual)
 
 
 def _low_rank_data(n=300, p=24, rank=5, seed=0):
@@ -150,3 +151,31 @@ def test_errors():
         model.generate(2, strategy="nope")
     with pytest.raises(TypeError):
         model.generate_from_latent(np.zeros((2, 3)))
+
+
+def test_dual_solver_matches_moments_solver():
+    X = _low_rank_data(n=120, p=16, rank=6, seed=7)
+    H = X + 0.3 * np.tanh(X)
+    Xc = X - X.mean(axis=0)
+    Hc = H - H.mean(axis=0)
+    r = 4
+    B1, A1, lam1 = fit_dictionary(Hc.T @ Hc, Hc.T @ Xc, r)
+    B2, A2, lam2 = fit_dictionary_dual(Hc, Xc, r)
+    assert np.allclose(B1 @ A1, B2 @ A2, atol=1e-5)
+    assert np.allclose(A1 @ A1.T, A2 @ A2.T, atol=1e-8)
+    assert np.allclose(lam1, lam2, rtol=1e-6)
+
+
+def test_dual_solver_used_when_n_lt_p_and_gives_pca():
+    """n < p: the least-squares fit is exact, so the dictionary is PCA of X."""
+    X = _low_rank_data(n=30, p=80, rank=10, seed=11)
+
+    class TanhBackbone(IdentityBackbone):           # any full-row-rank T(X)
+        def reconstruct(self, X):
+            return np.asarray(X, dtype=np.float64) + 0.5 * np.tanh(X)
+
+    model = TransformerDictionaryLearning(n_components=4, backbone=TanhBackbone()).fit(X)
+    pca = PCA(n_components=4).fit(X)
+    assert np.allclose(model.A_ @ model.A_.T, pca.components_ @ pca.components_.T, atol=1e-5)
+    assert np.isclose(model.explained_variance_ratio_.sum(), pca.explained_variance_ratio_.sum(),
+                      rtol=1e-6)

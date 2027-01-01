@@ -96,6 +96,10 @@ def test_generate(fitted, images):
     assert grid.size == (3 * 8 + 2, 2 * 8 + 1)
     code = fitted.generate(4, strategy="code", random_state=0)
     assert code.shape == (4, 64)
+    # callable strategies sample the code space, as in ImageEncoder.generate
+    mean_codes = fitted.generate(2, strategy=lambda codes, n: np.zeros((n, codes.shape[1])))
+    assert mean_codes.shape == (2, 64)
+    assert np.allclose(mean_codes[0], mean_codes[1])
 
 
 def test_generate_mix_and_latents(fitted):
@@ -135,3 +139,26 @@ def test_ezfit_folder(tmp_path):
     assert encoder.size == (8, 8)
     assert encoder.coordinates_.shape == (12, 2)
     assert encoder.generate(2, toimage=True).shape == (2, 8, 8)
+
+
+def test_rgb_backbone():
+    """A colour backbone works on (n, 3 * h * w) arrays and RGB image grids."""
+    rng = np.random.default_rng(0)
+    images = rng.integers(0, 256, (16, 8, 8), dtype=np.uint8)   # placeholder shape used below
+    rgb = np.stack([images, 255 - images, (images // 2).astype(np.uint8)], axis=-1)
+    X = rgb.reshape(len(rgb), -1).astype(np.float32) / 255.0
+
+    backbone = TransformerAutoencoder(image_size=8, patch_size=4, in_channels=3, d_model=16,
+                                      n_heads=2, n_encoder_layers=1, n_decoder_layers=1,
+                                      d_ff=32, latent_dim=8)
+    backbone.fit(X, epochs=1, batch_size=8, device="cpu", verbose=False)
+    assert backbone.reconstruct(X).shape == X.shape
+
+    model = TransformerDictionaryLearning(n_components=2, backbone=backbone).fit(X)
+    encoder = TransformerDictionaryImageEncoder(model, mode="RGB", n_channels=3, scale=255.0)
+    encoder.fit_array(rgb)
+    assert encoder.size == (8, 8)
+    assert encoder.n_channels == 3
+    assert encoder.coordinates_.shape == (len(rgb), 2)
+    assert len(encoder.eigen_images) == 2 and encoder.eigen_images[0].mode == "RGB"
+    assert encoder.generate(2, toimage=True).shape == (2, 8, 8, 3)
