@@ -1,7 +1,6 @@
-# Transformer Dictionary Learning (TDL)
+# transformer-dict-learn
 
-**Dictionary learning** where the decoder is linear (the dictionary) and the
-encoder is nonlinear, built on an attention model:
+**Transformer Dictionary Learning (TDL)** — dictionary learning where the decoder is linear (the dictionary) and the encoder is nonlinear, built on an attention model:
 
 ```
 x  ~  sum_i z_i a_i  =  D z          D = A^T,  atoms a_i = rows of A   (p-dim, i = 1..r)
@@ -61,6 +60,8 @@ trained by ordinary reconstruction MSE (AdamW, cosine schedule).
 ## Install
 
 ```bash
+git clone git@github.com:Freakwill/transformer-dict-learn.git
+cd transformer-dict-learn
 pip install -r requirements.txt
 pip install -e .
 ```
