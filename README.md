@@ -213,6 +213,8 @@ belong to neither class.
 
 ## Cartoon-avatar experiment (100 small images, native size)
 
+Design notes (step by step, Chinese): [`experiments/cartoon.md`](experiments/cartoon.md).
+
 ```bash
 python experiments/cartoon.py run --epochs=200     # fit, then draw the two pictures
 python experiments/cartoon.py fit  --epochs=200    # train only: results/cartoon_model.pkl
