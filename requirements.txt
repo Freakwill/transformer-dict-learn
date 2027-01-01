@@ -1,0 +1,9 @@
+numpy
+scikit-learn
+scipy
+pillow
+torch
+torchvision
+matplotlib
+fire
+pytest
