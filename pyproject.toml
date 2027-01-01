@@ -3,9 +3,9 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "tlae"
+name = "tdl"
 version = "0.1.0"
-description = "Linear autoencoder on top of an attention-based reconstruction (T(x) B A)"
+description = "Transformer Dictionary Learning: dictionary learning with a linear decoder and codes from an attention-based encoder"
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
@@ -21,7 +21,7 @@ experiments = ["torchvision", "matplotlib", "fire"]
 dev = ["pytest"]
 
 [tool.setuptools.packages.find]
-include = ["tlae*"]
+include = ["tdl*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

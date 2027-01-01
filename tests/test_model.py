@@ -1,4 +1,4 @@
-"""Tests for the linear part: solver, canonical form, sklearn API."""
+"""Tests for the dictionary: solver, canonical form, sklearn API."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 from sklearn.decomposition import PCA
 
-from tlae import IdentityBackbone, TransformerLinearAE, fit_linear_autoencoder
+from tdl import IdentityBackbone, TransformerDictionaryLearning, fit_dictionary
 
 
 def _low_rank_data(n=300, p=24, rank=5, seed=0):
@@ -18,7 +18,7 @@ def _low_rank_data(n=300, p=24, rank=5, seed=0):
 
 def test_identity_backbone_recovers_pca():
     X = _low_rank_data()
-    model = TransformerLinearAE(n_components=3, backbone=IdentityBackbone()).fit(X)
+    model = TransformerDictionaryLearning(n_components=3, backbone=IdentityBackbone()).fit(X)
     pca = PCA(n_components=3).fit(X)
 
     # Same subspace (projection matrices agree).
@@ -32,7 +32,7 @@ def test_identity_backbone_recovers_pca():
 
 def test_canonical_form():
     X = _low_rank_data()
-    model = TransformerLinearAE(n_components=4, backbone=IdentityBackbone()).fit(X)
+    model = TransformerDictionaryLearning(n_components=4, backbone=IdentityBackbone()).fit(X)
     r = model.n_components
 
     assert model.B_.shape == (X.shape[1], r)
@@ -40,14 +40,14 @@ def test_canonical_form():
     assert np.allclose(model.components_, model.A_)
     # rows of A are orthonormal
     assert np.allclose(model.A_ @ model.A_.T, np.eye(r), atol=1e-8)
-    # the feature variances are ordered
+    # the variance carried by the atoms is ordered
     assert np.all(np.diff(model.explained_variance_) <= 1e-8)
     assert np.all(model.explained_variance_ratio_ >= 0)
 
 
 def test_transform_inverse_transform_roundtrip():
     X = _low_rank_data()
-    model = TransformerLinearAE(n_components=4, backbone=IdentityBackbone()).fit(X)
+    model = TransformerDictionaryLearning(n_components=4, backbone=IdentityBackbone()).fit(X)
     F = model.transform(X)
     assert F.shape == (len(X), 4)
     Xhat = model.inverse_transform(F)
@@ -67,7 +67,7 @@ def test_solver_is_globally_optimal():
     M, C = Hc.T @ Hc, Hc.T @ Xc
     XtX = float(np.sum(Xc * Xc))
     r = 3
-    B, A, eigenvalues = fit_linear_autoencoder(M, C, r)
+    B, A, eigenvalues = fit_dictionary(M, C, r)
 
     def loss(B, A):
         G = B @ A
@@ -97,7 +97,7 @@ def test_solver_is_globally_optimal():
 
 def test_full_rank_is_least_squares():
     X = _low_rank_data(n=120, p=10, rank=4)
-    model = TransformerLinearAE(n_components=10, backbone=IdentityBackbone()).fit(X)
+    model = TransformerDictionaryLearning(n_components=10, backbone=IdentityBackbone()).fit(X)
     # with r = p the model reproduces the least-squares fit of X on T(X)
     assert np.allclose(model.reconstruct(X), X, atol=1e-6)
     assert np.isclose(model.explained_variance_ratio_.sum(), 1.0, atol=1e-8)
@@ -111,7 +111,7 @@ def test_linear_backbone_matches_pca():
         def reconstruct(self, X):
             return 2.0 * np.asarray(X, dtype=np.float64)
 
-    model = TransformerLinearAE(n_components=4, backbone=LinearBackbone()).fit(X)
+    model = TransformerDictionaryLearning(n_components=4, backbone=LinearBackbone()).fit(X)
     pca = PCA(n_components=4).fit(X)
     err_model = np.sqrt(np.mean((X - model.reconstruct(X)) ** 2))
     err_pca = np.sqrt(np.mean((X - pca.inverse_transform(pca.transform(X))) ** 2))
@@ -128,14 +128,14 @@ def test_already_fitted_backbone_is_reused():
 
     X = _low_rank_data(n=100, p=12)
     backbone = CountingBackbone().fit(X)
-    model = TransformerLinearAE(n_components=2, backbone=backbone).fit(X)
+    model = TransformerDictionaryLearning(n_components=2, backbone=backbone).fit(X)
     assert calls["n"] == 1
     assert model.backbone_ is backbone
 
 
 def test_code_strategy_generation():
     X = _low_rank_data()
-    model = TransformerLinearAE(n_components=3, backbone=IdentityBackbone()).fit(X)
+    model = TransformerDictionaryLearning(n_components=3, backbone=IdentityBackbone()).fit(X)
     samples = model.generate(7, strategy="code", random_state=0)
     assert samples.shape == (7, X.shape[1])
     assert np.isfinite(samples).all()
@@ -144,8 +144,8 @@ def test_code_strategy_generation():
 def test_errors():
     X = _low_rank_data(n=50, p=8)
     with pytest.raises(ValueError):
-        fit_linear_autoencoder(np.eye(8), np.eye(8), n_components=0)
-    model = TransformerLinearAE(n_components=2, backbone=IdentityBackbone()).fit(X)
+        fit_dictionary(np.eye(8), np.eye(8), n_components=0)
+    model = TransformerDictionaryLearning(n_components=2, backbone=IdentityBackbone()).fit(X)
     with pytest.raises(ValueError):
         model.generate(2, strategy="nope")
     with pytest.raises(TypeError):

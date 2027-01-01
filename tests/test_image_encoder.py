@@ -6,8 +6,8 @@ import numpy as np
 import pytest
 from PIL import Image
 
-from tlae import TransformerAutoencoder, TransformerLinearAE, TransformerLinearImageEncoder
-from tlae.image_encoding import ImageEncoder
+from tdl import TransformerAutoencoder, TransformerDictionaryLearning, TransformerDictionaryImageEncoder
+from tdl.image_encoding import ImageEncoder
 
 
 @pytest.fixture(scope="module")
@@ -37,16 +37,16 @@ def fitted(images):
                                       latent_dim=8)
     backbone.fit(images.reshape(len(images), -1) / 255.0, epochs=3, batch_size=16,
                  lr=3e-3, device="cpu", seed=0, verbose=False)
-    model = TransformerLinearAE(n_components=3, backbone=backbone).fit(
+    model = TransformerDictionaryLearning(n_components=3, backbone=backbone).fit(
         images.reshape(len(images), -1) / 255.0)
-    encoder = TransformerLinearImageEncoder(model, scale=255.0)
+    encoder = TransformerDictionaryImageEncoder(model, scale=255.0)
     encoder.fit_array(images)
     return encoder
 
 
 def test_inheritance(fitted):
     assert isinstance(fitted, ImageEncoder)
-    assert isinstance(fitted, TransformerLinearImageEncoder)
+    assert isinstance(fitted, TransformerDictionaryImageEncoder)
     assert fitted.model.n_components == 3
 
 
@@ -57,13 +57,13 @@ def test_fit_array_sets_geometry(fitted, images):
     assert fitted.coordinates_.shape == (len(images), 3)
 
 
-def test_eigen_images_and_features(fitted, images):
-    eigen = fitted.eigen_images
-    assert len(eigen) == 3
-    assert all(im.size == (8, 8) for im in eigen)
-    features = fitted.features([Image.fromarray(im) for im in images[:4]])
-    assert features.shape == (4, 3)
-    assert np.allclose(features, fitted.coordinates_[:4], rtol=1e-3, atol=1e-3)
+def test_atom_images_and_codes(fitted, images):
+    atoms = fitted.eigen_images            # rows of A = dictionary atoms
+    assert len(atoms) == 3
+    assert all(im.size == (8, 8) for im in atoms)
+    codes = fitted.codes([Image.fromarray(im) for im in images[:4]])
+    assert codes.shape == (4, 3)
+    assert np.allclose(codes, fitted.coordinates_[:4], rtol=1e-3, atol=1e-3)
 
 
 def test_reconstruct_and_error(fitted, images):
@@ -77,13 +77,13 @@ def test_reconstruct_and_error(fitted, images):
 
 
 def test_inverse_transform_units(fitted, images):
-    features = fitted.transform(images.reshape(len(images), -1))
-    pixels = fitted.inverse_transform(features)
+    codes = fitted.transform(images.reshape(len(images), -1))
+    pixels = fitted.inverse_transform(codes)
     assert pixels.shape == (len(images), 64)
     assert np.isfinite(pixels).all()
-    # the linear model may extrapolate a little outside the uint8 range
+    # the linear decoder may extrapolate a little outside the uint8 range
     assert pixels.max() <= 400 and pixels.min() >= -100
-    as_images = fitted.inverse_transform(features[:2], toimage=True)
+    as_images = fitted.inverse_transform(codes[:2], toimage=True)
     assert as_images.shape == (2, 8, 8)  # `toimage_array` returns an array of arrays
 
 
@@ -129,8 +129,8 @@ def test_ezfit_folder(tmp_path):
                                       latent_dim=8)
     backbone.fit(np.random.default_rng(0).uniform(0, 1, (32, 64)), epochs=1, batch_size=32,
                  device="cpu", verbose=False)
-    model = TransformerLinearAE(n_components=2, backbone=backbone)
-    encoder = TransformerLinearImageEncoder(model)
+    model = TransformerDictionaryLearning(n_components=2, backbone=backbone)
+    encoder = TransformerDictionaryImageEncoder(model)
     encoder.ezfit(folder=tmp_path)
     assert encoder.size == (8, 8)
     assert encoder.coordinates_.shape == (12, 2)

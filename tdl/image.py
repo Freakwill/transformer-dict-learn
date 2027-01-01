@@ -1,31 +1,33 @@
-"""Image front end: :class:`TransformerLinearImageEncoder`.
+"""Image front end: :class:`TransformerDictionaryImageEncoder`.
 
-It is an :class:`~tlae.image_encoding.ImageEncoder` (the author's original
-class) whose ``model`` is a :class:`~tlae.model.TransformerLinearAE`.  The
-original class already gives
+It is an :class:`~tdl.image_encoding.ImageEncoder` (the author's original
+class) whose ``model`` is a
+:class:`~tdl.dictionary.TransformerDictionaryLearning`.  The original class
+already gives
 
-* ``eigens_`` / ``eigen_images``: the ``r`` rows of ``A`` seen as images,
+* ``eigens_`` / ``eigen_images``: the ``r`` rows of ``A``, the dictionary atoms,
+  seen as images,
 * ``reconstruct``, ``coordinates_``, ``classify``, ``generate_grid``,
 * the ``ez*`` helpers that accept folders and PIL images.
 
 This subclass only adapts the pixel units (images are ``uint8`` arrays in
 ``0..scale`` while the model works in ``[0, 1]``) and turns ``generate`` into
-the "``T`` first, then ``B A``" pipeline of the paper.
+the "``T`` first, then the dictionary ``B A``" pipeline.
 """
 
 from __future__ import annotations
 
 import numpy as np
 
+from .dictionary import TransformerDictionaryLearning
 from .image_encoding import ImageEncoder, toimage_array, images2matrix
-from .model import TransformerLinearAE
 
 
-class TransformerLinearImageEncoder(ImageEncoder):
-    """Image encoder whose model is ``x ~ T(x) B A``.
+class TransformerDictionaryImageEncoder(ImageEncoder):
+    """Image encoder whose model is ``x ~ T(x) B A`` (a Transformer dictionary).
 
     Arguments:
-        model: a :class:`TransformerLinearAE` instance.
+        model: a :class:`TransformerDictionaryLearning` instance.
         size: image size ``(h, w)``; inferred from the data by the ``ez*`` and
             ``*_array`` entry points when left to ``None``.
         mode: PIL mode of the images, ``'L'`` for grayscale.
@@ -35,7 +37,7 @@ class TransformerLinearImageEncoder(ImageEncoder):
             already in ``[0, 1]``.
     """
 
-    def __init__(self, model: TransformerLinearAE, size=None, mode: str = "L",
+    def __init__(self, model: TransformerDictionaryLearning, size=None, mode: str = "L",
                  n_channels: int = 1, scale: float = 255.0) -> None:
         super().__init__(model, size=size, mode=mode, n_channels=n_channels)
         self.scale = float(scale)
@@ -65,12 +67,12 @@ class TransformerLinearImageEncoder(ImageEncoder):
         return self
 
     def transform(self, X):
-        """Raw pixel vectors (or PIL images) -> ``r`` features of ``T(x)``."""
+        """Raw pixel vectors (or PIL images) -> ``r`` atom coefficients ``z``."""
         X = self._matrix(X) / self.scale
         return self.model.transform(X)
 
     def inverse_transform(self, Y, toimage: bool = False):
-        """Features -> pixels in ``0..scale`` (or PIL images if ``toimage``)."""
+        """Atom coefficients -> pixels in ``0..scale`` (or PIL images if ``toimage``)."""
         X = self.model.inverse_transform(Y) * self.scale
         if toimage:
             return self._to_images(X)
@@ -87,7 +89,7 @@ class TransformerLinearImageEncoder(ImageEncoder):
             n: number of samples.
             toimage: return PIL images instead of arrays.
             strategy: ``'prior'`` (through the decoder of ``T``) or ``'code'``
-                (linear generation from the feature distribution).
+                (draw the atom coefficients, decode with the dictionary).
             random_state: seed of the sampler.
         """
         X = self.model.generate(n, strategy=strategy, random_state=random_state) * self.scale
@@ -146,7 +148,7 @@ class TransformerLinearImageEncoder(ImageEncoder):
         H = self.backbone().reconstruct(np.asarray(X, dtype=np.float64) / self.scale)
         return H * self.scale
 
-    def features(self, images):
-        """Features ``f(T(x))`` of PIL images, shape (n, r)."""
+    def codes(self, images):
+        """Atom coefficients ``z = f(T(x))`` of PIL images, shape (n, r)."""
         X = images2matrix(images, size=self.size)
         return self.transform(X)

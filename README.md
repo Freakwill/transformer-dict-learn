@@ -1,26 +1,39 @@
-# Transformer Linear Autoencoder (TLAE)
+# Transformer Dictionary Learning (TDL)
 
-A **linear** autoencoder with `r` features whose input is not `x` itself but the
-reconstruction `T(x)` of an **attention-based** model (a patch Transformer, i.e.
-a BERT/ViT-style encoder-decoder):
+**Dictionary learning** where the decoder is linear (the dictionary) and the
+encoder is nonlinear, built on an attention model:
 
 ```
-x  ~  T(x) B A          B: p x r,   A: r x p
-x  ~  sum_i a_i f_i(T(x))           f_i(T(x)) = b_i . T(x)
+x  ~  sum_i z_i a_i  =  D z          D = A^T,  atoms a_i = rows of A   (p-dim, i = 1..r)
+z  =   f(T(x)) =  B^T (T(x) - mu_T)  codes from the attention model T
 ```
 
-* `T: R^p -> R^p` — a Transformer autoencoder trained by reconstruction error
-  (self-supervised, pretrained or trained inside `fit`),
-* `f_i(T(x))` — the `r` linear features, read off the reconstruction `T(x)`
-  through the `r` columns of `B`,
-* `a_i` — the `i`-th row of `A`, the decoder direction ("feature image") of
-  feature `i`.
+equivalently, in one line,
 
-Compared with PCA / NMF the model has **one extra ingredient, `T(x)`**: the
-linear model is fitted on the manifold of reconstructions of an attention
-network instead of on the raw pixels.  With `T = identity` the model is exactly
-PCA (see `tests/test_model.py::test_identity_backbone_recovers_pca`), so all
-differences measured here come from `T`.
+```
+x  ~  mu_x + (T(x) - mu_T) B A       B: p x r,   A: r x p
+```
+
+* `A` (`r x p`) is the **dictionary**: its `r` rows `a_i` are the atoms (the
+  "feature images"), and decoding is the linear map `z -> z A`;
+* `T: R^p -> R^p` is a **Transformer autoencoder** (patch Transformer,
+  BERT/ViT-style self-attention encoder-decoder) trained by reconstruction error,
+  and `z_i = b_i . (T(x) - mu_T)` are the atom coefficients read off its
+  reconstruction through the columns of `B`.
+
+The word *linear* belongs to the decoder only: `z -> x` is a linear combination
+of atoms, which is exactly dictionary learning; the encoder is `T` followed by a
+linear projection and is therefore nonlinear.  Compared with
+
+* **PCA** — orthogonal atoms, codes are linear in `x`, closed form;
+* **NMF** — nonnegative atoms and codes;
+* **classic (sparse) dictionary learning** — atoms learned by alternating
+  minimisation together with sparse codes,
+
+this model keeps a *learned* dictionary `A` (closed form, like PCA) but makes
+the codes a nonlinear function of `x` through `T`.  With `T = identity` it is
+exactly PCA (`tests/test_model.py::test_identity_backbone_recovers_pca`), so
+every difference measured here comes from `T`.
 
 ## Model and fitting
 
@@ -31,19 +44,19 @@ min_{B, A}  ||X - H B A||_F^2      s.t.  rank(B A) <= r
 ```
 
 This is a reduced-rank least-squares problem and has a **global closed-form
-solution** — no gradient descent for the linear part:
+solution** — no gradient descent for the dictionary:
 
 1. least-squares regression of `X` on `T(X)`:  `G = (H^T H)^{-1} H^T X`,
 2. rank-`r` truncation of the fitted values `X_fit = H G`:  the right singular
    vectors of `X_fit` are the leading eigenvectors of
    `C^T M^{-1} C` with `M = H^T H`, `C = H^T X`,
-3. `A = V_r^T` (orthonormal rows, ordered by captured variance),
+3. `A = V_r^T` (orthonormal atoms, ordered by captured variance),
    `B = G V_r`.
 
 Only `p x p` moments are used (`p = 784` for Fashion-MNIST, `r = 4`), the cost
-is a handful of `p x p` matrix products, and the captured variance is
-`sum_i lambda_i / ||X||_F^2` in closed form.  The backbone `T` itself is trained
-by ordinary reconstruction MSE (AdamW, cosine schedule).
+is a handful of `p x p` matrix products, and the variance carried by the atoms
+is `sum_i lambda_i / ||X||_F^2` in closed form.  The backbone `T` itself is
+trained by ordinary reconstruction MSE (AdamW, cosine schedule).
 
 ## Install
 
@@ -56,7 +69,7 @@ pip install -e .
 
 ```python
 import numpy as np
-from tlae import TransformerAutoencoder, TransformerLinearAE
+from tdl import TransformerAutoencoder, TransformerDictionaryLearning
 
 X_train = ...   # (n, 784) float in [0, 1]
 X_test = ...
@@ -65,35 +78,36 @@ X_test = ...
 backbone = TransformerAutoencoder(image_size=28, patch_size=4, d_model=64,
                                   n_heads=4, n_encoder_layers=3, latent_dim=64)
 
-model = TransformerLinearAE(n_components=4, backbone=backbone)
-model.fit(X_train, epochs=25)           # fits T, then B and A in closed form
+model = TransformerDictionaryLearning(n_components=4, backbone=backbone)
+model.fit(X_train, epochs=25)           # fits T, then dictionary A and code map B
 
-F      = model.transform(X_test)        # (n, 4)  features f_i(T(x))
-X_hat  = model.inverse_transform(F)     # (n, 784) rank-4 reconstruction
+Z      = model.transform(X_test)        # (n, 4)  atom coefficients z = f(T(x))
+X_hat  = model.inverse_transform(Z)     # (n, 784) linear combination of atoms
 model.reconstruct(X_test)               # same thing, in one call
-model.components_                       # A: (4, 784), rows = feature images
-model.B_                                # B: (784, 4)
-model.explained_variance_ratio_         # per feature
+model.components_                       # A: (4, 784), rows = atoms (dictionary D = A.T)
+model.B_                                # B: (784, 4), the code map
+model.explained_variance_ratio_         # variance carried by each atom
 model.reconstruction_error(X_test)      # RMSE
 
-# generation: T generates first, then B A is applied
+# generation: T generates first, then the dictionary is applied
 samples = model.generate(16, strategy="prior")             # z ~ prior -> T.decode(z) -> B A
 samples = model.generate_mix(class_codes, [[0.5, 0.5]])    # mix codes of T, then B A
 ```
 
 ### Image front end (inherits `ImageEncoder` from `image_encoding.py`)
 
-`TransformerLinearImageEncoder` is a subclass of the original
-`ImageEncoder` ([`tlae/image_encoding.py`](tlae/image_encoding.py), a vendored
-copy of `image_encoding.py`), so it keeps `eigen_images`, `coordinates_`,
-`reconstruct`, `generate_grid`, `classify`, the `ez*` folder helpers, ...
+`TransformerDictionaryImageEncoder` is a subclass of the original `ImageEncoder`
+([`tdl/image_encoding.py`](tdl/image_encoding.py), a vendored copy of
+`image_encoding.py`), so it keeps `eigen_images`, `coordinates_`, `reconstruct`,
+`generate_grid`, `classify`, the `ez*` folder helpers, ...
 
 ```python
-from tlae import TransformerLinearImageEncoder
+from tdl import TransformerDictionaryImageEncoder
 
-enc = TransformerLinearImageEncoder(model, size=(28, 28), mode="L", scale=255.0)
+enc = TransformerDictionaryImageEncoder(model, size=(28, 28), mode="L", scale=255.0)
 enc.fit_array(images)                  # uint8 (n, 28, 28) images
-enc.eigen_images                       # the r rows of A as PIL images
+enc.eigen_images                       # the r atoms (rows of A) as PIL images
+enc.codes(images)                      # atom coefficients (n, r)
 enc.generate_grid(4, 4)                # PIL grid of 16 new samples
 enc.reconstruct(images, toimage=True)  # rank-r reconstructions
 enc.ezfit(folder="some/folder/of/images")   # folder entry points of the original class
@@ -109,7 +123,7 @@ python experiments/fashion_mnist.py main --epochs=25
 ```
 
 `experiments/fashion_mnist.py` fits `T` on the 60 000 training images, fits the
-rank-4 linear model, compares against PCA and draws the figures below.  The
+`r = 4` dictionary, compares against PCA and draws the figures below.  The
 checkpoint (`results/model.pkl`) is ignored by git; `fit` and `plot` can be run
 separately.
 
@@ -135,22 +149,23 @@ image, RMSE measured against the clean image):
 | `T(x) B A`, r = 4 | 0.1915 | 0.1924 | 0.1973 | 0.2060 | 0.2165 |
 | `T(x)` alone | 0.0923 | 0.1169 | 0.1560 | 0.1916 | 0.2235 |
 
-Reading: on clean Fashion-MNIST the rank-4 linear model on `T(x)` lands
-within 0.1 % of PCA(4) and is slightly worse under input noise.  That is
-expected rather than a bug: `T` is a reconstruction map, not a denoiser, and it
-stays close to the identity here (`T`'s own RMSE is 0.092 while the rank-4
-residual is 0.19), so the fitted values `T(X) G` are close to `X` and the model
-degenerates towards PCA.  What `T` adds in this experiment is the generative
-route — the latent codes of `T` can be sampled (`samples.png`) and mixed
-(`new_classes.png`), and the linear part then projects the generated image onto
-its `r`-dimensional feature space.  See `results/metrics.json` and
-`results/noise.json` for the raw numbers.
+Reading: on clean Fashion-MNIST the rank-4 dictionary on `T(x)` lands within
+0.1 % of PCA(4) and is slightly worse under input noise.  That is expected
+rather than a bug: `T` is a reconstruction map, not a denoiser, and it stays
+close to the identity here (`T`'s own RMSE is 0.092 while the rank-4 residual is
+0.19), so the fitted values `T(X) G` are close to `X` and the model degenerates
+towards PCA.  What `T` adds in this experiment is the generative route — the
+latent codes of `T` can be sampled (`samples.png`) and mixed
+(`new_classes.png`), and the dictionary then decodes the generated image onto
+the span of its `r` atoms.  See `results/metrics.json` and `results/noise.json`
+for the raw numbers.
 
 ### Figures
 
-**The 4 rows of `A` (feature images, `r = 4`)** — `results/feature_maps.png`.
-Rows of `A` are the decoder directions of the four features; feature 1 carries
-29.0 % of the variance of `X`, feature 4 carries 4.9 %.
+**The 4 atoms (rows of `A`, `r = 4`)** — `results/feature_maps.png`; the same
+atoms as images through the old interface: `results/atoms/0.jpg` ...
+`results/atoms/3.jpg` (`enc.eigen_images`).  Atom 1 carries 29.0 % of the
+variance of `X`, atom 4 carries 4.9 %.
 
 ![feature maps](results/feature_maps.png)
 
@@ -160,9 +175,9 @@ Rows of `A` are the decoder directions of the four features; feature 1 carries
 ![reconstructions](results/reconstructions.png)
 
 **New samples**: `z ~ N(mean_k, cov_k)` of the `T` code of class `k`, then
-`T.decode(z)`, then `B A` — `results/samples.png`.  Rows are the 10 classes
-(temperature 0.5); sampling the *global* latent Gaussian instead of the
-per-class ones gives blurrier blobs, because a deterministic autoencoder has
+`T.decode(z)`, then the dictionary `B A` — `results/samples.png`.  Rows are the
+10 classes (temperature 0.5); sampling the *global* latent Gaussian instead of
+the per-class ones gives blurrier blobs, because a deterministic autoencoder has
 no reason to fill the latent space (`results/generated_prior.png`,
 `model.generate(strategy="prior")`).
 
@@ -189,16 +204,16 @@ belong to neither class.
 ## Repository layout
 
 ```
-tlae/
+tdl/
     backbone.py        TransformerAutoencoder (patch Transformer AE) and IdentityBackbone
-    model.py           TransformerLinearAE: closed-form reduced-rank least squares
-    image.py           TransformerLinearImageEncoder(ImageEncoder)
+    dictionary.py      TransformerDictionaryLearning: closed-form reduced-rank least squares
+    image.py           TransformerDictionaryImageEncoder(ImageEncoder)
     image_encoding.py  vendored copy of the original image_encoding.py
 experiments/
     fashion_mnist.py   the experiment of the report (fit / plot / main)
 tests/
     test_model.py          solver optimality, PCA limit, canonical form, sklearn API
-    test_image_encoder.py  inheritance, eigen images, generation, folder helpers
+    test_image_encoder.py  inheritance, atom images, generation, folder helpers
 ```
 
 ## Tests
@@ -214,9 +229,11 @@ runs on `(B, A)` and against random rank-r maps; the PCA-limit test checks that
 ## Notes
 
 * `B` and `A` are only defined up to a change of basis of the `r`-dimensional
-  code; the SVD canonicalisation used here (`A` orthonormal, ordered by
-  captured variance) is the PCA convention.
+  code; the SVD canonicalisation used here (`A` orthonormal, ordered by captured
+  variance) is the PCA convention.
+* The codes here are **dense** (`z = f(T(x))`, no sparsity penalty).  Adding an
+  `L1` penalty on `z` would turn this into sparse dictionary coding with an
+  attention-based encoder; a non-negativity constraint on the atoms would give
+  the NMF analogue.  Neither is implemented.
 * `T` can be replaced by any object with `fit` / `reconstruct` / `encode` /
   `decode` / `sample_latent`; only these methods are used.
-* A non-negativity constrained variant of `(B, A)` would be the NMF analogue
-  of this model (`T(x)` + NMF) and is not implemented.

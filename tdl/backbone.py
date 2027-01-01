@@ -1,6 +1,6 @@
 """Attention-based reconstruction backbones ``T``.
 
-The linear autoencoder of this package reconstructs ``x`` from the
+The dictionary of this package (the linear decoder) is fitted on the
 reconstruction ``T(x)`` of a backbone network, ``x ~ T(x) B A``.  A backbone
 is any object with the small protocol below; :class:`TransformerAutoencoder`
 implements it with a patch Transformer autoencoder and

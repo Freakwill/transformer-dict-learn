@@ -1,20 +1,31 @@
-"""Linear autoencoder on top of an attention-based reconstruction ``T``.
+"""Dictionary learning with an attention-based encoder.
 
 Model
 -----
-``x ~ mu_x + (T(x) - mu_T) B A`` with ``B`` of shape ``p x r`` and ``A`` of
-shape ``r x p``.  Equivalently every sample is written as
+A linear decoder is a dictionary: with ``r`` atoms ``a_1, ..., a_r`` in ``R^p``
+(the rows of ``A``, i.e. the columns of the dictionary ``D = A^T``) a signal is
+approximated by a linear combination of atoms,
 
-    x ~ sum_i a_i f_i(T(x)),     f_i(T(x)) = (T(x) - mu_T) . b_i,
+    x  ~  sum_i z_i a_i = D z,            z in R^r,
 
-i.e. ``r`` linear features of the reconstruction and ``r`` decoder
-directions (the rows of ``A`` are the feature images).  With ``T = identity``
-the model is exactly PCA.
+and the codes are produced by a **nonlinear encoder built on an attention model**
+``T`` (a Transformer autoencoder, trained by reconstruction error):
+
+    z = f(T(x)) = (T(x) - mu_T) B,        B: p x r,  A: r x p,
+
+so that
+
+    x  ~  mu_x + (T(x) - mu_T) B A,       x ~ sum_i a_i f_i(T(x)).
+
+``f_i(T(x)) = b_i . (T(x) - mu_T)`` is the coefficient of atom ``i``.  Compared
+with PCA (orthogonal atoms) or NMF (nonnegative atoms) this dictionary is
+decoded linearly from the reconstruction ``T(x)`` of a Transformer; with
+``T = identity`` the model is exactly PCA.
 
 Fitting (closed form)
 ---------------------
 ``T`` is fitted first (unsupervised reconstruction training).  With ``H = T(X)``
-the linear part solves the reduced-rank least-squares problem
+the dictionary and the codes solve the reduced-rank least-squares problem
 
     min_{B, A} ||X - H B A||_F^2,   rank(B A) <= r,
 
@@ -54,20 +65,21 @@ def _solve_spd(M: np.ndarray, R: np.ndarray, ridge: float = 1e-8) -> np.ndarray:
         return np.linalg.pinv(M) @ R
 
 
-def fit_linear_autoencoder(M: np.ndarray, C: np.ndarray, n_components: int,
-                           ridge: float = 1e-8) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Closed-form solver for ``min_{B, A} ||X - H B A||_F^2``.
+def fit_dictionary(M: np.ndarray, C: np.ndarray, n_components: int,
+                   ridge: float = 1e-8) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Closed-form solver for ``min_{B, A} ||X - H B A||_F^2`` (squared loss).
 
     Arguments:
-        M: (p, p) moment ``H^T H`` of the backbone representation ``H``.
+        M: (p, p) moment ``H^T H`` of the encoder representation ``H = T(X)``.
         C: (p, p) moment ``H^T X``.
-        n_components: rank ``r`` of ``B A``.
+        n_components: number of atoms ``r`` (the rank of ``B A``).
         ridge: relative ridge for the ``p x p`` linear system.
 
     Returns:
-        ``(B, A, eigenvalues)``: ``B`` (p, r), ``A`` (r, p) with orthonormal rows
-        and ``eigenvalues`` (r,) in decreasing order, the squared singular
-        values of the fitted values ``H B A`` (the variance of each feature).
+        ``(B, dictionary, eigenvalues)``: ``B`` (p, r), the dictionary atoms as
+        the rows of ``A``, shape (r, p) and orthonormal, and ``eigenvalues`` (r,)
+        in decreasing order, the squared singular values of the fitted values
+        ``H B A`` (the variance carried by each atom).
     """
     p = M.shape[0]
     r = int(n_components)
@@ -90,15 +102,16 @@ def fit_linear_autoencoder(M: np.ndarray, C: np.ndarray, n_components: int,
     return B, A, eigenvalues[order].copy()
 
 
-class TransformerLinearAE(TransformerMixin, BaseEstimator):
-    """Linear autoencoder whose input space is the reconstruction ``T(x)``.
+class TransformerDictionaryLearning(TransformerMixin, BaseEstimator):
+    """Dictionary learning whose codes come from an attention model ``T``.
 
-    ``transform`` maps ``x`` to ``r`` features ``f(T(x)) = (T(x) - mu_T) B``
-    and ``inverse_transform`` maps features back to pixels with ``f A + mu_x``,
-    so ``reconstruct(x) = x_hat ~ T(x) B A``.
+    ``transform`` maps ``x`` to the ``r`` atom coefficients
+    ``z = (T(x) - mu_T) B`` and ``inverse_transform`` decodes them with the
+    dictionary ``z A + mu_x``, so ``reconstruct(x) = z A ~ T(x) B A``,
+    i.e. ``x ~ sum_i a_i z_i`` with the atoms ``a_i`` being the rows of ``A``.
 
     Arguments:
-        n_components: number of linear features ``r`` (the rank of ``B A``).
+        n_components: number of atoms ``r`` (the rank of the decoder ``B A``).
         backbone: object implementing ``fit``/``reconstruct``/``encode``/
             ``decode``; defaults to a fresh :class:`TransformerAutoencoder`
             that is fitted on the training data.  Pass an already fitted
@@ -107,12 +120,12 @@ class TransformerLinearAE(TransformerMixin, BaseEstimator):
         ridge: relative ridge of the small ``p x p`` linear systems.
 
     Attributes:
-        B_: (p, r) feature directions in the ``T(x)`` space.
-        A_: (r, p) decoder directions, orthonormal rows (the feature images).
-        components_: alias of ``A_`` (sklearn convention).
+        components_: (r, p) the dictionary, one row per atom (``A``).
+        A_: alias of ``components_`` (notation of the paper).
+        B_: (p, r) atom directions in the ``T(x)`` space (the code map).
         mean_x_, mean_h_: centring vectors of ``X`` and ``T(X)``.
         singular_values_: (r,) singular values of the fitted rank-``r`` values.
-        explained_variance_: (r,) variance of ``X`` captured by each feature.
+        explained_variance_: (r,) variance of ``X`` carried by each atom.
         explained_variance_ratio_: (r,) its ratio to the total variance of ``X``
             (sum it for the cumulative figure, as with PCA).
     """
@@ -128,9 +141,10 @@ class TransformerLinearAE(TransformerMixin, BaseEstimator):
     def _fitted_backbone(self):
         check_is_fitted(self, "B_")
         return self.backbone_
+
     # -- sklearn API ----------------------------------------------------------
-    def fit(self, X, y=None, **backbone_kwargs) -> "TransformerLinearAE":
-        """Fit ``T`` (if it is not fitted yet) and then the linear part.
+    def fit(self, X, y=None, **backbone_kwargs) -> "TransformerDictionaryLearning":
+        """Fit ``T`` (if it is not fitted yet) and then the dictionary.
 
         Arguments:
             X: (n, p) data matrix or (n, h, w) batch of grayscale images.
@@ -165,44 +179,48 @@ class TransformerLinearAE(TransformerMixin, BaseEstimator):
         XtX = float(np.sum(Xc * Xc))
         M = Hc.T @ Hc
         C = Hc.T @ Xc
-        B, A, eigenvalues = fit_linear_autoencoder(M, C, self.n_components, ridge=self.ridge)
+        B, A, eigenvalues = fit_dictionary(M, C, self.n_components, ridge=self.ridge)
 
-        self.B_ = B
-        self.A_ = A
         self.components_ = A
+        self.A_ = A
+        self.B_ = B
         self.singular_values_ = np.sqrt(np.maximum(eigenvalues, 0.0))
         self.explained_variance_ = eigenvalues / max(n_samples - 1, 1)
         self.explained_variance_ratio_ = eigenvalues / XtX if XtX > 0 else np.ones(len(eigenvalues))
 
-        # Distribution of the features, for purely linear generation.
-        F = Hc @ B
-        self.code_mean_ = F.mean(axis=0)
-        centred = F - self.code_mean_
+        # Distribution of the codes, for purely linear generation.
+        Z = Hc @ B
+        self.code_mean_ = Z.mean(axis=0)
+        centred = Z - self.code_mean_
         cov = centred.T @ centred / max(n_samples - 1, 1)
         scale = max(float(np.trace(cov)) / self.n_components, 1e-12)
         self.code_chol_ = np.linalg.cholesky(cov + 1e-3 * scale * np.eye(self.n_components))
         return self
 
     def transform(self, X) -> np.ndarray:
-        """Features ``f(T(x)) = (T(x) - mean_h) B``, shape (n, r)."""
+        """Atom coefficients ``z = (T(x) - mean_h) B``, shape (n, r)."""
         backbone = self._fitted_backbone()
         H = np.asarray(backbone.reconstruct(_as_2d(X)), dtype=np.float64)
         return (H - self.mean_h_) @ self.B_
 
-    def inverse_transform(self, F) -> np.ndarray:
-        """Decode features into pixels: ``F A + mean_x``."""
+    def inverse_transform(self, Z) -> np.ndarray:
+        """Decode atom coefficients with the dictionary: ``Z A + mean_x``."""
         check_is_fitted(self, "B_")
-        return np.asarray(F, dtype=np.float64) @ self.A_ + self.mean_x_
+        return np.asarray(Z, dtype=np.float64) @ self.components_ + self.mean_x_
 
     def fit_transform(self, X, y=None, **backbone_kwargs) -> np.ndarray:
         return self.fit(X, y=y, **backbone_kwargs).transform(X)
 
     # -- model specific API ---------------------------------------------------
+    def codes(self, X) -> np.ndarray:
+        """Alias of ``transform``: the atom coefficients of ``X``."""
+        return self.transform(X)
+
     def project(self, H) -> np.ndarray:
-        """Apply ``B A`` to backbone-space vectors ``H`` (i.e. ``x ~ T(x) B A``)."""
+        """Apply the decoder ``B A`` to backbone-space vectors ``H``."""
         check_is_fitted(self, "B_")
         H = np.asarray(H, dtype=np.float64)
-        return (H - self.mean_h_) @ self.B_ @ self.A_ + self.mean_x_
+        return (H - self.mean_h_) @ self.B_ @ self.components_ + self.mean_x_
 
     def reconstruct(self, X) -> np.ndarray:
         """Rank-``r`` reconstruction ``x_hat ~ T(x) B A`` of ``X``."""
@@ -218,18 +236,17 @@ class TransformerLinearAE(TransformerMixin, BaseEstimator):
 
     def generate(self, n_samples: int = 1, strategy: str = "prior",
                  random_state: int | None = None) -> np.ndarray:
-        """Generate new samples in the rank-``r`` model.
+        """Generate new samples with the dictionary.
 
-        The pipeline is what the model is named for: the backbone first
-        generates an image, ``h = T.decode(z)``, and the linear part ``B A`` is
-        applied afterwards, ``h -> h B A``.
+        The pipeline is: the backbone generates an image, ``h = T.decode(z)``,
+        and the linear decoder is applied afterwards, ``h -> h B A``.
 
         Arguments:
             n_samples: number of samples.
             strategy: ``'prior'`` decodes codes drawn from the Gaussian prior of
-                ``T`` (fitted at backbone training time); ``'code'`` draws a
-                feature vector from the fitted feature distribution and decodes
-                it with ``A`` only (pure linear generation).
+                ``T`` (fitted at backbone training time); ``'code'`` draws a code
+                vector from the fitted code distribution and decodes it with the
+                dictionary alone.
             random_state: seed of the sampler.
 
         Returns:
@@ -246,14 +263,14 @@ class TransformerLinearAE(TransformerMixin, BaseEstimator):
         raise ValueError(f"unknown strategy {strategy!r}; use 'prior' or 'code'")
 
     def generate_from_latent(self, Z) -> np.ndarray:
-        """``z -> x_hat = (T.decode(z)) B A``: generate with ``T``, then project."""
+        """``z -> x_hat = (T.decode(z)) B A``: generate with ``T``, then decode."""
         backbone = self._fitted_backbone()
         if isinstance(backbone, IdentityBackbone):
             raise TypeError("IdentityBackbone has no decoder; use strategy='code'")
         return self.project(backbone.decode(np.asarray(Z, dtype=np.float64)))
 
     def generate_mix(self, latents, weights) -> np.ndarray:
-        """Generate a new class by mixing codes of ``T`` before applying ``B A``.
+        """Generate a new class by mixing codes of ``T`` before decoding.
 
         Arguments:
             latents: (k, latent_dim) codes (e.g. class centroids of ``T``).
@@ -263,7 +280,3 @@ class TransformerLinearAE(TransformerMixin, BaseEstimator):
         weights = np.atleast_2d(np.asarray(weights, dtype=np.float64))
         Z = weights @ latents
         return self.generate_from_latent(Z)
-
-    def feature_activations(self, X) -> np.ndarray:
-        """Alias of ``transform`` that makes the feature reading explicit."""
-        return self.transform(X)

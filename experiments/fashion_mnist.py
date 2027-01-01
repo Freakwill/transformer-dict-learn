@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
-"""Fashion-MNIST experiments for the Transformer Linear Autoencoder.
+"""Fashion-MNIST experiments for Transformer Dictionary Learning.
 
 Two stages, run either together (`main`) or separately (`fit` then `plot`):
 
     python experiments/fashion_mnist.py --epochs=25
 
-`fit` trains the attention backbone ``T``, fits the rank-r linear autoencoder
+`fit` trains the attention backbone ``T``, fits the rank-r dictionary
 ``x ~ T(x) B A`` and stores everything in ``results/``.  `plot` reloads
 ``results/model.pkl`` and draws the figures:
 
-    feature_maps.png       the r rows of A as images (the linear features)
+    feature_maps.png       the r rows of A as images (the dictionary atoms)
     reconstructions.png    x, T(x), the rank-r reconstruction and PCA(4)
     generated_prior.png    new samples from the global T prior: z -> T.decode -> B A
     samples.png            new samples from per-class T priors: z -> T.decode -> B A
@@ -36,8 +36,8 @@ import numpy as np
 import torch
 from sklearn.decomposition import PCA
 
-from tlae import TransformerAutoencoder, TransformerLinearAE, TransformerLinearImageEncoder
-from tlae.image_encoding import ImageEncoder
+from tdl import TransformerAutoencoder, TransformerDictionaryLearning, TransformerDictionaryImageEncoder
+from tdl.image_encoding import ImageEncoder
 
 CLASSES = ["T-shirt/top", "Trouser", "Pullover", "Dress", "Coat",
            "Sandal", "Shirt", "Sneaker", "Bag", "Ankle boot"]
@@ -72,7 +72,7 @@ def fit(epochs: int = 25, batch_size: int = 256, lr: float = 1e-3, d_model: int 
         n_layers: int = 3, latent_dim: int = 64, patch_size: int = 4, n_components: int = 4,
         train_size: int | None = None, seed: int = 0, root: str = "data",
         results: str = "results", device: str | None = None) -> dict:
-    """Train the backbone ``T`` and the linear part, then store the artifacts."""
+    """Train the backbone ``T`` and the dictionary, then store the artifacts."""
     results = pathlib.Path(results)
     results.mkdir(parents=True, exist_ok=True)
     torch.manual_seed(seed)
@@ -91,8 +91,8 @@ def fit(epochs: int = 25, batch_size: int = 256, lr: float = 1e-3, d_model: int 
 
     Htr = backbone.reconstruct(Xtr)
     Hte = backbone.reconstruct(Xte)
-    print(f"[2/2] fitting the linear autoencoder x ~ T(x) B A, r={n_components}")
-    model = TransformerLinearAE(n_components=n_components, backbone=backbone).fit(Xtr)
+    print(f"[2/2] fitting the dictionary x ~ T(x) B A, r={n_components}")
+    model = TransformerDictionaryLearning(n_components=n_components, backbone=backbone).fit(Xtr)
 
     # reference models: PCA on the raw pixels, PCA on the reconstructions T(x)
     pca = PCA(n_components=n_components).fit(Xtr)
@@ -108,7 +108,7 @@ def fit(epochs: int = 25, batch_size: int = 256, lr: float = 1e-3, d_model: int 
             "epochs": epochs, "train_seconds": round(train_seconds, 1),
             "train_rmse": rmse(Xtr, Htr), "test_rmse": rmse(Xte, Hte),
         },
-        "linear_model": {
+        "dictionary": {
             "n_components": n_components,
             "train_rmse": rmse(Xtr, model.reconstruct(Xtr)),
             "test_rmse": rmse(Xte, model.reconstruct(Xte)),
@@ -149,7 +149,7 @@ def plot(results: str = "results", root: str = "data", n_show: int = 8,
     if train_size:
         Xtr, ytr = Xtr[:train_size], ytr[:train_size]
     # the image front end of the original `image_encoding.py` script
-    encoder = TransformerLinearImageEncoder(model, size=(IMAGE_SIZE, IMAGE_SIZE), mode="L", scale=1.0)
+    encoder = TransformerDictionaryImageEncoder(model, size=(IMAGE_SIZE, IMAGE_SIZE), mode="L", scale=1.0)
     rng = np.random.default_rng(seed)
 
     plot_feature_maps(model, encoder, results)
@@ -171,31 +171,31 @@ def _imshow_row(axes, images, titles=None, cmap="gray", vmin=0.0, vmax=1.0):
         ax.set_yticks([])
 
 
-def plot_feature_maps(model: TransformerLinearAE, encoder: TransformerLinearImageEncoder,
+def plot_feature_maps(model: TransformerDictionaryLearning, encoder: TransformerDictionaryImageEncoder,
                       results: pathlib.Path) -> None:
-    """The r rows of A: the images of the decoder directions of the features."""
+    """The r dictionary atoms: the rows of A, one image per atom."""
     A = model.A_
     r = len(A)
     vmax = float(np.abs(A).max())
     fig, axes = plt.subplots(1, r, figsize=(2.1 * r, 2.6))
     for i, ax in enumerate(axes):
         image = ax.imshow(A[i].reshape(IMAGE_SIZE, IMAGE_SIZE), cmap="coolwarm", vmin=-vmax, vmax=vmax)
-        ax.set_title(f"feature {i + 1}: row {i} of A\nvar {model.explained_variance_ratio_[i] * 100:.2f}%",
+        ax.set_title(f"atom {i + 1}: row {i} of A\nvar {model.explained_variance_ratio_[i] * 100:.2f}%",
                      fontsize=9)
         ax.set_xticks([])
         ax.set_yticks([])
     fig.colorbar(image, ax=list(axes), fraction=0.012, pad=0.01)
-    fig.suptitle(f"Rows of A (decoder directions), r={r}", y=1.02)
+    fig.suptitle(f"Dictionary atoms (rows of A), r={r}", y=1.02)
     _save(fig, results / "feature_maps.png")
 
     # the same four images through the original ImageEncoder interface
-    eigen = results / "eigen"
-    eigen.mkdir(exist_ok=True)
-    for k, im in enumerate(encoder.eigen_images):
-        im.save(eigen / f"{k}.jpg")
+    atoms = results / "atoms"
+    atoms.mkdir(exist_ok=True)
+    for k, im in enumerate(encoder.eigen_images):   # rows of A as PIL images
+        im.save(atoms / f"{k}.jpg")
 
 
-def plot_reconstructions(model: TransformerLinearAE, encoder: TransformerLinearImageEncoder,
+def plot_reconstructions(model: TransformerDictionaryLearning, encoder: TransformerDictionaryImageEncoder,
                          Xtr: np.ndarray, Xte: np.ndarray, results: pathlib.Path,
                          n_show: int = 8, seed: int = 0) -> None:
     index = np.random.default_rng(seed).choice(len(Xte), n_show, replace=False)
@@ -206,7 +206,7 @@ def plot_reconstructions(model: TransformerLinearAE, encoder: TransformerLinearI
     by_pca = pca.inverse_transform(pca.transform(X))
 
     fig, axes = plt.subplots(4, n_show, figsize=(1.15 * n_show, 4.9))
-    labels = ["input x", "T(x)", f"T(x)BA  (r={model.n_components})", f"PCA (r={model.n_components})"]
+    labels = ["input x", "T(x)", f"T(x) B A (r={model.n_components})", f"PCA (r={model.n_components})"]
     for row, (data, label) in enumerate(zip([X, T, reconstructed, by_pca], labels)):
         _imshow_row(axes[row], data)
         axes[row, 0].set_title(label, fontsize=8, loc="left")
@@ -215,7 +215,7 @@ def plot_reconstructions(model: TransformerLinearAE, encoder: TransformerLinearI
     _save(fig, results / "reconstructions.png")
 
 
-def plot_generated_prior(model: TransformerLinearAE, backbone: TransformerAutoencoder,
+def plot_generated_prior(model: TransformerDictionaryLearning, backbone: TransformerAutoencoder,
                          results: pathlib.Path, seed: int = 0) -> None:
     """New samples: z ~ prior, h = T.decode(z), then h -> h B A."""
     Z = backbone.sample_latent(2 * 8, random_state=seed)
@@ -231,7 +231,7 @@ def plot_generated_prior(model: TransformerLinearAE, backbone: TransformerAutoen
     _save(fig, results / "generated_prior.png")
 
 
-def plot_new_classes(model: TransformerLinearAE, backbone: TransformerAutoencoder,
+def plot_new_classes(model: TransformerDictionaryLearning, backbone: TransformerAutoencoder,
                      Xtr: np.ndarray, ytr: np.ndarray, results: pathlib.Path,
                      n_per_class: int = 400, seed: int = 0) -> None:
     """New classes: mix the T codes of two classes, decode, then apply B A."""
@@ -284,7 +284,7 @@ def class_latent_priors(backbone: TransformerAutoencoder, Xtr: np.ndarray, ytr: 
     return np.stack(means), np.stack(chols)
 
 
-def plot_samples(model: TransformerLinearAE, backbone: TransformerAutoencoder,
+def plot_samples(model: TransformerDictionaryLearning, backbone: TransformerAutoencoder,
                  Xtr: np.ndarray, ytr: np.ndarray, results: pathlib.Path,
                  n_samples: int = 6, temperature: float = 0.5, seed: int = 0) -> None:
     """New samples: z from the per-class Gaussian prior of T, decode, then B A."""
@@ -306,7 +306,7 @@ def plot_samples(model: TransformerLinearAE, backbone: TransformerAutoencoder,
     _save(fig, results / "samples.png")
 
 
-def plot_noise(model: TransformerLinearAE, backbone: TransformerAutoencoder,
+def plot_noise(model: TransformerDictionaryLearning, backbone: TransformerAutoencoder,
                Xtr: np.ndarray, Xte: np.ndarray, results: pathlib.Path,
                sigmas=(0.0, 0.1, 0.2, 0.3, 0.4), seed: int = 0) -> None:
     """Robustness to input noise: how well is the clean image recovered?"""
